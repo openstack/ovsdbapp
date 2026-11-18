@@ -1199,7 +1199,11 @@ class BFDAddCommand(cmd.AddCommand):
                 raise RuntimeError(
                     "Unexpected duplicates in database for port %s "
                     "and dst_ip %s" % (self.logical_port, self.dst_ip))
-            bfd = bfd_result[0]
+            # BFDFindCommand returns RowView objects.  Mutating a RowView
+            # would only set attributes on the wrapper and would not update
+            # OVSDB, so resolve the corresponding IDL row before setting any
+            # columns.
+            bfd = self.api.tables[self.table_name].rows[bfd_result[0].uuid]
             if self.may_exist:
                 self.set_columns(bfd, **self.columns)
                 # When no changes are made to a record, the parent

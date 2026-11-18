@@ -3214,17 +3214,19 @@ class TestBFDOps(OvnNorthboundTest):
     def _bfd_add(self, *args, **kwargs):
         cmd = self.api.bfd_add(*args, **kwargs)
         row = cmd.execute(check_error=True)
-        self.assertEqual(cmd.logical_port, row.logical_port)
-        self.assertEqual(cmd.dst_ip, row.dst_ip)
-        self.assertEqual(cmd.columns['min_tx'] if cmd.columns[
-            'min_tx'] else [], row.min_tx)
-        self.assertEqual(cmd.columns['min_rx'] if cmd.columns[
-            'min_rx'] else [], row.min_rx)
-        self.assertEqual(cmd.columns['detect_mult'] if cmd.columns[
-            'detect_mult'] else [], row.detect_mult)
-        self.assertEqual(cmd.columns['external_ids'] or {}, row.external_ids)
-        self.assertEqual(cmd.columns['options'] or {}, row.options)
-        return self._freeze_and_filter_row(row, ('status',))
+        # Re-read the row independently so an existing-row update cannot
+        # appear successful merely because attributes were set on the
+        # command's returned RowView wrapper.
+        stored_row = self.api.bfd_get(row.uuid).execute(check_error=True)
+        self.assertEqual(cmd.logical_port, stored_row.logical_port)
+        self.assertEqual(cmd.dst_ip, stored_row.dst_ip)
+        for col in ('min_tx', 'min_rx', 'detect_mult'):
+            if col in cmd.columns:
+                self.assertEqual(cmd.columns[col], getattr(stored_row, col))
+        self.assertEqual(cmd.columns['external_ids'] or {},
+                         stored_row.external_ids)
+        self.assertEqual(cmd.columns['options'] or {}, stored_row.options)
+        return self._freeze_and_filter_row(stored_row, ('status',))
 
     def test_bfd_add(self):
         name = utils.get_rand_name()
@@ -3270,6 +3272,13 @@ class TestBFDOps(OvnNorthboundTest):
         )
         self.assertNotEqual(b1, b2)
         self.assertEqual(b1.uuid, b2.uuid)
+
+    def test_bfd_add_may_exist_update_is_committed(self):
+        name = utils.get_rand_name()
+        b1 = self._bfd_add(name, name, min_tx=22)
+        b2 = self._bfd_add(name, name, min_tx=44, may_exist=True)
+        self.assertEqual(b1.uuid, b2.uuid)
+        self.assertEqual([44], b2.min_tx)
 
     def test_bfd_del(self):
         name = utils.get_rand_name()
