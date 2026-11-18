@@ -15,6 +15,7 @@ from unittest import mock
 from ovsdbapp.backend.ovs_idl import idlutils
 from ovsdbapp.tests.functional import base
 from ovsdbapp.tests.functional.schema.ovn_northbound import fixtures
+from ovsdbapp.tests.functional.schema.ovn_southbound import fixtures as sbfix
 from ovsdbapp.tests import utils
 
 
@@ -65,3 +66,48 @@ class TestOvnNbWithoutIndex(base.FunctionalTestCase):
         self.assertRaises(idlutils.RowNotFound, self.api.lookup,
                           'Logical_Switch', 'nothere')
         table_lookup.assert_not_called()
+
+
+class TestOvnSbIndex(base.FunctionalTestCase):
+    schemas = ['OVN_Southbound']
+
+    def setUp(self):
+        super().setUp()
+        self.api = self.useFixture(sbfix.SbApiFixture(self.connection)).obj
+        # The "name" column is indexed by default (from the backend
+        # lookup_table); create a second single-column index on "hostname"
+        # so that each condition of a multi-condition lookup uses a
+        # different index. The IDL is shared between the tests of the
+        # class, hence the guard.
+        chassis = self.api.tables['Chassis']
+        if 'hostname' not in chassis.rows.indexes:
+            self.api.create_index('Chassis', 'hostname')
+
+    def _chassis_add(self, name, hostname, encap_ip):
+        return self.useFixture(sbfix.ChassisFixture(
+            self.api, chassis=name, encap_types=['vxlan'],
+            encap_ip=encap_ip, hostname=hostname)).obj
+
+    def test_db_find_multiple_index_conditions(self):
+        name = utils.get_rand_device_name(prefix='chassis')
+        hostname = utils.get_rand_device_name(prefix='host')
+        self._chassis_add(name, hostname, '192.0.2.1')
+        self._chassis_add(utils.get_rand_device_name(prefix='chassis'),
+                          utils.get_rand_device_name(prefix='host'),
+                          '192.0.2.2')
+        rows = self.api.db_find_rows(
+            'Chassis', ('name', '=', name),
+            ('hostname', '=', hostname)).execute(check_error=True)
+        # The intersection of both indexed conditions must return the single
+        # matching row, not an empty list
+        self.assertEqual([name], [r.name for r in rows])
+
+    def test_db_find_multiple_index_conditions_no_intersection(self):
+        name = utils.get_rand_device_name(prefix='chassis')
+        hostname = utils.get_rand_device_name(prefix='host')
+        self._chassis_add(name, hostname, '192.0.2.1')
+        # Each condition matches a different row: no row matches both
+        rows = self.api.db_find_rows(
+            'Chassis', ('name', '=', name),
+            ('hostname', '=', hostname + 'other')).execute(check_error=True)
+        self.assertEqual([], list(rows))
